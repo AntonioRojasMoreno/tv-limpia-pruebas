@@ -267,7 +267,6 @@ function startSite() {
   addStyle(SITE_CSS);
   document.addEventListener('keydown', onSiteKey, true);
   followFocus();
-  sendLog('web abierta ' + window.location.pathname);
   var ready = function () {
     var box = document.getElementById('video_box');
     var servers = episodeServers();
@@ -397,13 +396,36 @@ function skipBridgeOnBack() {
   }
 }
 
-// Solo en la versión de pruebas: en la tele no hay consola, así que se manda al PC por el wifi
-// (una imagen: la única petición http que deja salir una página https).
-var LOG_URL = 'http://192.168.1.145:8765/t?d=';
-var logSeq = 0;
+// Solo en la versión de pruebas: en la tele no hay consola ni deja enviar al PC, así que se
+// guarda lo que pasa y se enseña, quieto, la siguiente vez que se abre el reproductor.
+var LOG_KEY = 'tv-diag';
+var logStart = Date.now();
+var logLines = [];
 function sendLog(text) {
-  new Image().src = LOG_URL + encodeURIComponent(window.location.hostname + (window === window.top ? '' : ' (iframe)') +
-    ' #' + (logSeq++) + ' ' + text).slice(0, 1500);
+  logLines.push(((Date.now() - logStart) / 1000).toFixed(1) + 's ' + text);
+  // Las primeras líneas cuentan el arranque y las últimas, el fallo.
+  if (logLines.length > 18) logLines.splice(6, 1);
+  try {
+    window.localStorage.setItem(LOG_KEY, logLines.join('\n'));
+  } catch (e) {}
+}
+
+// Devuelve true si había informe: entonces no se arranca el vídeo, para que no lo tape.
+function showLastReport() {
+  var last;
+  try {
+    last = window.localStorage.getItem(LOG_KEY);
+    window.localStorage.removeItem(LOG_KEY);
+  } catch (e) {}
+  if (!last) return false;
+  var panel = document.createElement('div');
+  panel.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;padding:3%;font:19px/1.35 monospace;color:#fff;background:#700;z-index:2147483647;white-space:pre-wrap;word-break:break-all;overflow:hidden';
+  panel.textContent = 'INFORME (haz una foto; Atrás para salir)\n' + last;
+  document.documentElement.appendChild(panel);
+  window.addEventListener('keydown', function (e) {
+    if (e.keyCode === KEY.BACK) goBack();
+  }, true);
+  return true;
 }
 
 function describe(el) {
@@ -441,20 +463,24 @@ function showDiagnostics() {
     window.addEventListener(type, function () { sendLog('la página: ' + type); }, true);
   });
   document.addEventListener('visibilitychange', function () { sendLog('visibilidad ' + document.visibilityState); });
+  var painted = '';
+  [100, 300, 600, 1000, 2000, 3000, 5000, 8000, 12000, 20000].forEach(function (ms) {
+    setTimeout(function () { sendLog(videoState(mainVideo())); }, ms);
+  });
   setInterval(function () {
     if (!box.parentNode) {
       sendLog('han borrado la línea roja');
       document.documentElement.appendChild(box);
     }
     var v = mainVideo();
-    var state = videoState(v);
-    box.textContent = 'PRUEBA 3 · ' + (v ? 't=' + Math.floor(v.currentTime) : 'sin vídeo');
-    sendLog(state);
+    var text = 'PRUEBA 4 · ' + (v ? 't=' + Math.floor(v.currentTime) : 'sin vídeo');
+    if (text !== painted) box.textContent = painted = text;
   }, 500);
 }
 
 function startPlayer() {
   if (skipBridgeOnBack()) return;
+  if (showLastReport()) return;
   addStyle(PLAYER_CSS);
   showDiagnostics();
   window.addEventListener('keydown', onPlayerKey, true);
