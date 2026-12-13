@@ -1,0 +1,461 @@
+// Generado por scripts/build.js: no editar.
+(function () {
+// TizenBrew puede registrar el script varias veces: solo debe actuar una.
+if (window.__aflvTv) return;
+window.__aflvTv = true;
+var module; // evita que core.js exporte en el navegador
+// Lógica pura (sin DOM): se prueba con node. ES5 porque las teles viejas usan Chromium 47.
+var SITE_HOST = /(^|\.)animeflv\.at$/i;
+var LOCAL_HOST = /^(127\.0\.0\.1|localhost)?$/i;
+
+// Lista blanca: los reproductores sacan sus anuncios de dominios que cambian cada semana.
+var SCRIPT_CDNS = [
+  'https://cdnjs.cloudflare.com', 'https://cdn.jsdelivr.net',
+  'https://ssl.p.jwpcdn.com', 'https://content.jwplatform.com', 'https://cdn.jwplayer.com'
+];
+
+function pageKind(hostname) {
+  if (LOCAL_HOST.test(hostname)) return 'tizenbrew';
+  return SITE_HOST.test(hostname) ? 'site' : 'player';
+}
+
+function buildCsp(kind) {
+  // En la web sobran todos los iframes (ocultos seguirían cargando anuncios).
+  var frames = kind === 'site' ? "; frame-src 'none'" : '';
+  return "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: " + SCRIPT_CDNS.join(' ') +
+    "; object-src 'none'" + frames;
+}
+
+// rects: {left, top, width, height}. Devuelve el índice del mejor vecino en esa dirección, o -1.
+function pickNext(current, rects, dir) {
+  var horizontal = dir === 'left' || dir === 'right';
+  var sign = dir === 'left' || dir === 'up' ? -1 : 1;
+  var best = -1;
+  var bestScore = Infinity;
+  var cx = current.left + current.width / 2;
+  var cy = current.top + current.height / 2;
+  for (var i = 0; i < rects.length; i++) {
+    var r = rects[i];
+    var dx = r.left + r.width / 2 - cx;
+    var dy = r.top + r.height / 2 - cy;
+    var main = (horizontal ? dx : dy) * sign;
+    if (main <= 1) continue;
+    // Hueco lateral entre bordes: 0 si se solapan en la otra dirección.
+    var gap = horizontal
+      ? Math.max(0, r.top - (current.top + current.height), current.top - (r.top + r.height))
+      : Math.max(0, r.left - (current.left + current.width), current.left - (r.left + r.width));
+    var off = Math.abs(horizontal ? dy : dx);
+    var score = main + gap * 5 + off * 0.3;
+    if (score < bestScore) {
+      bestScore = score;
+      best = i;
+    }
+  }
+  return best;
+}
+
+function formatTime(seconds) {
+  if (!isFinite(seconds) || seconds < 0) return '--:--';
+  var s = Math.floor(seconds);
+  var h = Math.floor(s / 3600);
+  var m = Math.floor((s % 3600) / 60);
+  var two = function (n) { return (n < 10 ? '0' : '') + n; };
+  return (h ? h + ':' + two(m) : m) + ':' + two(s % 60);
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = { pageKind: pageKind, buildCsp: buildCsp, pickNext: pickNext, formatTime: formatTime };
+}
+
+// Anti-anuncios. Debe ejecutarse antes que los scripts de la página.
+function whenExists(selector, callback) {
+  var found = document.querySelector(selector);
+  if (found) return callback(found);
+  var observer = new MutationObserver(function () {
+    var node = document.querySelector(selector);
+    if (!node) return;
+    observer.disconnect();
+    callback(node);
+  });
+  observer.observe(document, { childList: true, subtree: true });
+}
+
+function addStyle(css) {
+  whenExists('head', function (head) {
+    var style = document.createElement('style');
+    style.textContent = css;
+    head.appendChild(style);
+  });
+}
+
+function opensWindow(link) {
+  var target = link && link.getAttribute('target');
+  return !!target && !/^_(self|top|parent)$/i.test(target);
+}
+
+function blockPopups() {
+  // Devolver un objeto falso evita errores en los scripts que usan la ventana abierta.
+  var fakeOpen = function () {
+    return { closed: false, focus: function () {}, blur: function () {}, close: function () {}, location: {} };
+  };
+  // Con getter y setter vacío la página no puede recuperarlo, y asignarlo no da error.
+  Object.defineProperty(window, 'open', { get: function () { return fakeOpen; }, set: function () {} });
+  window.alert = function () {};
+  window.confirm = function () { return false; };
+  document.addEventListener('click', function (e) {
+    if (e.target && e.target.closest && opensWindow(e.target.closest('a[target]'))) e.preventDefault();
+  }, true);
+  // Un enlace que no está en el documento no pasa por el listener anterior.
+  var click = HTMLElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    if (!opensWindow(this)) click.call(this);
+  };
+}
+
+function enforceCsp(kind) {
+  whenExists('head', function (head) {
+    var meta = document.createElement('meta');
+    meta.httpEquiv = 'Content-Security-Policy';
+    meta.content = buildCsp(kind);
+    head.insertBefore(meta, head.firstChild);
+  });
+}
+
+// VOE lleva un script que ejecuta `debugger` cada 100 ms. TizenBrew tiene el depurador activo y
+// no reanuda: la tele se quedaría congelada. El navegador avisa al observador antes de ejecutar
+// cada script de la página, así que da tiempo a quitar la orden.
+function defuseDebuggerTraps() {
+  new MutationObserver(function (records) {
+    for (var i = 0; i < records.length; i++) {
+      for (var j = 0; j < records[i].addedNodes.length; j++) {
+        var node = records[i].addedNodes[j];
+        var script = node.nodeName === 'SCRIPT' ? node : node.parentNode;
+        if (script && script.nodeName === 'SCRIPT' && !script.src && /\bdebugger\b/.test(script.textContent)) {
+          script.textContent = script.textContent.replace(/\bdebugger\b/g, '');
+        }
+      }
+    }
+  }).observe(document, { childList: true, subtree: true });
+}
+
+// Mando a distancia: mover el foco con las flechas (el navegador de la tele no lo hace solo).
+var KEY = {
+  LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, BACK: 10009, ESC: 27,
+  PLAYPAUSE: 10252, PLAY: 415, PAUSE: 19, STOP: 413, FF: 417, RW: 412
+};
+var ARROWS = { 37: 'left', 38: 'up', 39: 'right', 40: 'down' };
+var FOCUSABLE = 'a[href], button, input:not([type=hidden]), select, textarea, [data-tv]';
+
+function isShown(el) {
+  var r = el.getBoundingClientRect();
+  if (r.width < 4 || r.height < 4) return false;
+  if (r.right < 0 || r.left > window.innerWidth) return false;
+  var style = window.getComputedStyle(el);
+  return style.visibility !== 'hidden' && style.opacity !== '0';
+}
+
+function focusEl(el) {
+  el.focus();
+  var r = el.getBoundingClientRect();
+  if (r.top < 120 || r.bottom > window.innerHeight - 60) {
+    window.scrollBy(0, r.top + r.height / 2 - window.innerHeight / 2);
+  }
+}
+
+// Marco sobre el elemento seleccionado.
+function drawRing() {
+  var el = document.activeElement;
+  var ring = document.getElementById('tv-ring');
+  if (!el || el === document.body || el === document.documentElement) {
+    if (ring) ring.style.display = 'none';
+    return;
+  }
+  if (!ring) {
+    if (!document.body) return;
+    ring = document.createElement('div');
+    ring.id = 'tv-ring';
+    document.body.appendChild(ring);
+  }
+  var r = el.getBoundingClientRect();
+  ring.style.cssText = 'display:block;left:' + (r.left - 6) + 'px;top:' + (r.top - 6) + 'px;width:' +
+    (r.width + 12) + 'px;height:' + (r.height + 12) + 'px';
+}
+
+function followFocus() {
+  // En el turno siguiente: durante focusout todavía no hay nuevo elemento activo.
+  var later = function () { setTimeout(drawRing, 0); };
+  document.addEventListener('focusin', later, true);
+  document.addEventListener('focusout', later, true);
+  window.addEventListener('scroll', drawRing, true);
+  window.addEventListener('resize', drawRing);
+  window.addEventListener('load', later);
+  // Las imágenes que cargan y el texto que aparece mueven lo seleccionado sin avisar.
+  setInterval(drawRing, 500);
+  later();
+}
+
+function moveFocus(dir) {
+  var all = Array.prototype.filter.call(document.querySelectorAll(FOCUSABLE), isShown);
+  var active = document.activeElement;
+  if (!active || all.indexOf(active) === -1) {
+    var first = document.querySelector('[data-tv-first]') || all[0];
+    if (first) focusEl(first);
+    return;
+  }
+  var others = all.filter(function (el) { return el !== active; });
+  var index = pickNext(active.getBoundingClientRect(), others.map(function (el) {
+    return el.getBoundingClientRect();
+  }), dir);
+  if (index >= 0) focusEl(others[index]);
+  else if (dir === 'up' || dir === 'down') window.scrollBy(0, dir === 'up' ? -300 : 300);
+}
+
+function onSiteKey(e) {
+  var active = document.activeElement;
+  var typing = active && active.tagName === 'INPUT';
+  if (e.keyCode === KEY.BACK) {
+    e.preventDefault();
+    if (typing) active.blur();
+    else window.history.back();
+    return;
+  }
+  if (e.keyCode === KEY.PLAY || e.keyCode === KEY.PLAYPAUSE) {
+    // ▶ del mando en un episodio: el servidor elegido o, si no, el primero.
+    var play = document.querySelector('#tv-play button:focus') || document.querySelector('#tv-play button');
+    if (play) {
+      e.preventDefault();
+      play.click();
+    }
+    return;
+  }
+  var dir = ARROWS[e.keyCode];
+  if (dir) {
+    // Dentro de un campo con texto, izquierda/derecha mueven el cursor.
+    if (typing && active.value && (dir === 'left' || dir === 'right')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    moveFocus(dir);
+  } else if (e.keyCode === KEY.ENTER && active && active.hasAttribute('data-tv')) {
+    e.preventDefault();
+    active.click();
+  }
+}
+
+// animeflv.at: limpiar, hacer legible desde el sofá y abrir el vídeo sin iframe.
+var SITE_CSS = [
+  // El contorno del navegador no se ve en las tarjetas (enlaces en línea con bloques dentro):
+  // el marco lo dibuja #tv-ring sobre lo seleccionado.
+  '*:focus{outline:none !important}',
+  '#tv-ring{position:fixed;display:none;pointer-events:none;border:5px solid #ffb300;border-radius:10px;box-sizing:border-box;box-shadow:0 0 0 2px #000,0 0 18px 4px rgba(255,179,0,.7);z-index:2147483647}',
+  'iframe,ins,.adsbygoogle,.twtch-bx,#twitch-chat-embed,#disqus_thread,a[href*="mega.nz"],a[href*="transfer.it"],.fa-download{display:none !important}',
+  '#tv-play{display:flex;flex-wrap:wrap;justify-content:center;padding:40px 10px;background:#111}',
+  '#tv-play button{margin:10px;padding:22px 34px;font-size:24px;color:#fff;background:#24282d;border:0;border-radius:8px;cursor:pointer}',
+  '#tv-play button[data-tv-first]{background:#0093b8;font-weight:bold}'
+].join('\n');
+
+// Byse solo funciona dentro de su iframe original y no llega a arrancar: no se ofrece (ADR 0003).
+var UNSUPPORTED = /byse/i;
+
+// `videos` es la variable global de la página de episodio: [{server, title, code}].
+function episodeServers() {
+  var list = window.videos;
+  if (!list || !list.length) return [];
+  var ok = list.filter(function (v) { return v && /^https:\/\//.test(v.code || '') && !UNSUPPORTED.test(v.server || ''); });
+  // VOE el último: su trampa `debugger` puede congelar la tele si el módulo llega tarde (ADR 0004).
+  var isVoe = function (v) { return /voe/i.test(v.server || ''); };
+  return ok.filter(function (v) { return !isVoe(v); }).concat(ok.filter(isVoe));
+}
+
+function buildPlayPanel(box, servers) {
+  var panel = document.createElement('div');
+  panel.id = 'tv-play';
+  servers.forEach(function (server, i) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = (i === 0 ? '▶ Reproducir · ' : '') + (server.title || server.server);
+    button.setAttribute('data-tv', ''); // OK lo pulsa nuestro código, no el navegador de la tele
+    if (i === 0) button.setAttribute('data-tv-first', '');
+    button.addEventListener('click', function () { window.location.href = server.code; });
+    panel.appendChild(button);
+  });
+  // El contenedor reserva alto de vídeo (16:9) que ya no hace falta.
+  box.parentNode.style.cssText = 'padding:0;height:auto';
+  box.parentNode.replaceChild(panel, box);
+  focusEl(panel.firstChild);
+}
+
+function startSite() {
+  addStyle(SITE_CSS);
+  document.addEventListener('keydown', onSiteKey, true);
+  followFocus();
+  var ready = function () {
+    var box = document.getElementById('video_box');
+    var servers = episodeServers();
+    if (box && servers.length) {
+      // Las pestañas "Opción N" cargarían el iframe otra vez: los botones las sustituyen.
+      var tabs = box.parentNode.parentNode.querySelector('[role=presentation]');
+      if (tabs && tabs.parentNode) tabs.parentNode.style.display = 'none';
+      buildPlayPanel(box, servers);
+    }
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready);
+  else ready();
+}
+
+// Página del reproductor (voe, byse, mp4upload...): solo el vídeo, a pantalla completa.
+var PLAYER_CSS = [
+  'html,body{background:#000 !important;overflow:hidden !important}',
+  'video{position:fixed !important;top:0 !important;left:0 !important;width:100vw !important;height:100vh !important;max-width:none !important;max-height:none !important;object-fit:contain;background:#000;z-index:2147483646 !important;visibility:visible !important;opacity:1 !important;display:block !important}',
+  '#tv-hud{position:fixed;left:4%;right:4%;bottom:6%;padding:18px 28px;font:28px sans-serif;color:#fff;background:rgba(0,0,0,.75);border-radius:10px;z-index:2147483647;text-align:center}'
+].join('\n');
+// En orden de preferencia: querySelector con comas elegiría el primero del documento (en JW, "retroceder").
+var PLAY_BUTTONS = ['.jw-display-icon-display', '.plyr__control--overlaid', '.vjs-big-play-button',
+  'button[aria-label*="Play"]', 'button[aria-label*="play"]', 'button[aria-label*="Reproducir"]'];
+
+// Se guarda antes de que la página pueda sustituirlo.
+var nativeBack = typeof window !== 'undefined' && window.history.back.bind(window.history);
+
+// Si la página atrapa el historial y no se sale de ella, se vuelve a la portada.
+function goBack() {
+  nativeBack();
+  if (window !== window.top) return;
+  var escape = setTimeout(function () { window.location.replace('https://animeflv.at/'); }, 2500);
+  window.addEventListener('beforeunload', function () { clearTimeout(escape); });
+}
+
+var hudTimer;
+function showHud(text) {
+  var hud = document.getElementById('tv-hud');
+  if (!hud) {
+    hud = document.createElement('div');
+    hud.id = 'tv-hud';
+    (document.body || document.documentElement).appendChild(hud);
+  }
+  hud.textContent = text;
+  hud.style.display = 'block';
+  clearTimeout(hudTimer);
+  hudTimer = setTimeout(function () { hud.style.display = 'none'; }, 3000);
+}
+
+function mainVideo() {
+  return document.querySelector('video');
+}
+
+function status(video) {
+  return (video.paused ? '❚❚  ' : '▶  ') + formatTime(video.currentTime) + ' / ' + formatTime(video.duration);
+}
+
+function tryPlay() {
+  var video = mainVideo();
+  if (video && video.currentSrc) {
+    var promise = video.play();
+    if (promise && promise.catch) promise.catch(function () {});
+    return;
+  }
+  // Muchos reproductores no cargan el vídeo hasta que se pulsa su botón.
+  if (typeof window.jwplayer === 'function') {
+    var jw = window.jwplayer();
+    if (jw && jw.play) {
+      jw.play();
+      return;
+    }
+  }
+  for (var i = 0; i < PLAY_BUTTONS.length; i++) {
+    var button = document.querySelector(PLAY_BUTTONS[i]);
+    if (button) {
+      button.click();
+      return;
+    }
+  }
+}
+
+function seek(video, delta) {
+  var end = isFinite(video.duration) ? video.duration : video.currentTime + delta;
+  video.currentTime = Math.max(0, Math.min(end, video.currentTime + delta));
+}
+
+function onPlayerKey(e) {
+  var code = e.keyCode;
+  e.preventDefault();
+  e.stopPropagation();
+  if (code === KEY.BACK || code === KEY.STOP) return goBack();
+  var video = mainVideo();
+  if (!video || !video.currentSrc) return tryPlay();
+  if (code === KEY.ENTER || code === KEY.PLAYPAUSE) {
+    if (video.paused) tryPlay();
+    else video.pause();
+  } else if (code === KEY.PLAY) tryPlay();
+  else if (code === KEY.PAUSE) video.pause();
+  else if (code === KEY.LEFT) seek(video, -10);
+  else if (code === KEY.RIGHT) seek(video, 10);
+  else if (code === KEY.RW || code === KEY.DOWN) seek(video, -85);
+  else if (code === KEY.FF || code === KEY.UP) seek(video, 85); // 85 s = un opening
+  showHud(status(video));
+}
+
+// Algunos servidores meten el reproductor en otro iframe: se agranda y se le pasa el mando.
+function focusInnerPlayer() {
+  if (mainVideo()) return;
+  var frames = document.querySelectorAll('iframe[src^="https://"]');
+  for (var i = 0; i < frames.length; i++) {
+    if (frames[i].offsetWidth > window.innerWidth * 0.6 && frames[i].offsetHeight > window.innerHeight * 0.6) {
+      addStyle('iframe[data-tv-player]{position:fixed !important;top:0;left:0;width:100vw !important;height:100vh !important;z-index:2147483645}');
+      frames[i].setAttribute('data-tv-player', '');
+      frames[i].focus();
+      return true;
+    }
+  }
+}
+
+// VOE entra por una página puente: al volver atrás hasta ella, se sigue hasta el episodio
+// en vez de dejar que reenvíe otra vez al vídeo (bucle).
+function skipBridgeOnBack() {
+  var nav = window.performance && window.performance.navigation;
+  if (window === window.top && nav && nav.type === 2) {
+    nativeBack();
+    return true;
+  }
+}
+
+function startPlayer() {
+  if (skipBridgeOnBack()) return;
+  addStyle(PLAYER_CSS);
+  window.addEventListener('keydown', onPlayerKey, true);
+  var attempts = 0;
+  var timer = setInterval(function () {
+    var video = mainVideo();
+    attempts++;
+    if (video && !video.paused && video.currentTime > 0) {
+      clearInterval(timer);
+      video.addEventListener('ended', goBack);
+      showHud('OK: pausa · ◀▶ 10 s · ▲▼ 85 s · Atrás: salir');
+      return;
+    }
+    // El iframe se encarga del vídeo: aquí ya no queda nada que vigilar.
+    if (focusInnerPlayer()) return clearInterval(timer);
+    if (attempts > 20) {
+      clearInterval(timer);
+      if (video || window === window.top) showHud('No arranca: pulsa OK, o Atrás y elige otra opción');
+      return;
+    }
+    tryPlay();
+  }, 1000);
+}
+
+(function start() {
+  var kind = pageKind(window.location.hostname);
+  if (kind === 'tizenbrew') {
+    // Un iframe sin dominio (about:blank) de un reproductor también puede abrir ventanas.
+    if (window !== window.top && !window.location.hostname) blockPopups();
+    return;
+  }
+  blockPopups();
+  enforceCsp(kind);
+  if (kind === 'site') startSite();
+  else {
+    defuseDebuggerTraps();
+    startPlayer(); // también en iframes: ahí puede estar el vídeo
+  }
+})();
+
+})();
