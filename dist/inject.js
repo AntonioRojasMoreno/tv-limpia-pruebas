@@ -267,6 +267,7 @@ function startSite() {
   addStyle(SITE_CSS);
   document.addEventListener('keydown', onSiteKey, true);
   followFocus();
+  sendLog('web abierta ' + window.location.pathname);
   var ready = function () {
     var box = document.getElementById('video_box');
     var servers = episodeServers();
@@ -396,17 +397,59 @@ function skipBridgeOnBack() {
   }
 }
 
-// Solo en la versión de pruebas: en la tele no hay consola. Cuelga de <html> porque
-// MP4Upload borra lo que se añada a <body> por encima del vídeo.
+// Solo en la versión de pruebas: en la tele no hay consola, así que se manda al PC por el wifi
+// (una imagen: la única petición http que deja salir una página https).
+var LOG_URL = 'http://192.168.1.145:8765/t?d=';
+var logSeq = 0;
+function sendLog(text) {
+  new Image().src = LOG_URL + encodeURIComponent(window.location.hostname + (window === window.top ? '' : ' (iframe)') +
+    ' #' + (logSeq++) + ' ' + text).slice(0, 1500);
+}
+
+function describe(el) {
+  return el ? el.tagName + (el.id ? '#' + el.id : '') + (typeof el.className === 'string' && el.className ? '.' + el.className.split(' ')[0] : '') : 'nada';
+}
+
+function videoState(v) {
+  if (!v) return 'sin vídeo';
+  var q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+  var r = v.getBoundingClientRect();
+  var css = window.getComputedStyle(v);
+  return 't=' + v.currentTime.toFixed(1) + (v.paused ? ' pausa' : '') + ' ' + v.videoWidth + 'x' + v.videoHeight +
+    ' estado=' + v.readyState + ' red=' + v.networkState + (v.error ? ' ERROR=' + v.error.code : '') +
+    ' fotogramas=' + (q ? q.totalVideoFrames + ' perdidos=' + q.droppedVideoFrames : v.webkitDecodedFrameCount) +
+    ' caja=' + Math.round(r.left) + ',' + Math.round(r.top) + ',' + Math.round(r.width) + 'x' + Math.round(r.height) +
+    ' css=' + css.display + '/' + css.visibility + '/' + css.opacity +
+    ' encima=' + describe(document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2)) +
+    ' videos=' + document.querySelectorAll('video').length;
+}
+
 function showDiagnostics() {
   var box = document.createElement('div');
   box.style.cssText = 'position:fixed;left:2%;top:2%;padding:8px 14px;font:22px sans-serif;color:#fff;background:#900;z-index:2147483647';
   document.documentElement.appendChild(box);
+  sendLog('reproductor abierto ' + window.innerWidth + 'x' + window.innerHeight + ' ' + window.navigator.userAgent);
+  // Los eventos de vídeo no burbujean: se capturan en el documento.
+  ['loadstart', 'loadedmetadata', 'play', 'playing', 'pause', 'waiting', 'stalled', 'emptied', 'error', 'ended', 'resize'].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      if (e.target && e.target.tagName === 'VIDEO') sendLog('evento ' + type + ' ' + videoState(e.target));
+    }, true);
+  });
+  window.addEventListener('keydown', function (e) { sendLog('tecla ' + e.keyCode); }, true);
+  // La línea desaparecía en menos de 1 s: se quiere saber si la página se va, se oculta o la borran.
+  ['pagehide', 'beforeunload', 'hashchange'].forEach(function (type) {
+    window.addEventListener(type, function () { sendLog('la página: ' + type); }, true);
+  });
+  document.addEventListener('visibilitychange', function () { sendLog('visibilidad ' + document.visibilityState); });
   setInterval(function () {
+    if (!box.parentNode) {
+      sendLog('han borrado la línea roja');
+      document.documentElement.appendChild(box);
+    }
     var v = mainVideo();
-    box.textContent = 'PRUEBA 2 · ' + window.location.hostname + (window === window.top ? '' : ' (iframe)') +
-      (v ? ' · t=' + Math.floor(v.currentTime) + (v.paused ? ' pausa' : '') + ' · ' + v.videoWidth + 'x' + v.videoHeight +
-        ' · estado ' + v.readyState + (v.error ? ' · ERROR ' + v.error.code : '') : ' · sin vídeo');
+    var state = videoState(v);
+    box.textContent = 'PRUEBA 3 · ' + (v ? 't=' + Math.floor(v.currentTime) : 'sin vídeo');
+    sendLog(state);
   }, 500);
 }
 
