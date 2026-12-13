@@ -330,8 +330,13 @@ function tryPlay() {
   if (startOver) return startOver.click();
   var video = mainVideo();
   if (video && video.currentSrc) {
+    // Dar a play sin datos parece atascar la tele; pasados 5 s se intenta igual.
+    if (video.readyState < 3 && Date.now() - logStart < 5000) {
+      video.preload = 'auto';
+      return;
+    }
     var promise = video.play();
-    if (promise && promise.catch) promise.catch(function () {});
+    if (promise && promise.catch) promise.catch(function (e) { sendLog('play rechazado ' + e.name); });
     return;
   }
   // Muchos reproductores no cargan el vídeo hasta que se pulsa su botón.
@@ -418,7 +423,7 @@ var logLines = [];
 function sendLog(text) {
   logLines.push(((Date.now() - logStart) / 1000).toFixed(1) + 's ' + text);
   // Las primeras líneas cuentan el arranque y las últimas, el fallo.
-  if (logLines.length > 18) logLines.splice(6, 1);
+  if (logLines.length > 24) logLines.splice(6, 1);
   try {
     window.localStorage.setItem(LOG_KEY, logLines.join('\n'));
   } catch (e) {}
@@ -465,7 +470,7 @@ function showDiagnostics() {
   var box = document.createElement('div');
   box.style.cssText = 'position:fixed;left:2%;top:2%;padding:8px 14px;font:22px sans-serif;color:#fff;background:#900;z-index:2147483647';
   document.documentElement.appendChild(box);
-  sendLog('reproductor abierto ' + window.innerWidth + 'x' + window.innerHeight + ' ' + window.navigator.userAgent);
+  sendLog('PRUEBA 6 reproductor abierto ' + window.innerWidth + 'x' + window.innerHeight + ' ' + window.navigator.userAgent);
   // Los eventos de vídeo no burbujean: se capturan en el documento.
   ['loadstart', 'loadedmetadata', 'play', 'playing', 'pause', 'waiting', 'stalled', 'emptied', 'error', 'ended', 'resize', 'seeking', 'seeked', 'suspend', 'canplay'].forEach(function (type) {
     document.addEventListener(type, function (e) {
@@ -488,7 +493,7 @@ function showDiagnostics() {
       document.documentElement.appendChild(box);
     }
     var v = mainVideo();
-    var text = 'PRUEBA 5 · ' + (v ? 't=' + Math.floor(v.currentTime) : 'sin vídeo');
+    var text = 'PRUEBA 6 · ' + (v ? 't=' + Math.floor(v.currentTime) : 'sin vídeo');
     if (text !== painted) box.textContent = painted = text;
   }, 500);
 }
@@ -498,16 +503,21 @@ function unstick() {
   [8000, 20000].forEach(function (ms, i) {
     setTimeout(function () {
       var v = mainVideo();
-      if (!v || v.readyState >= 3) return;
+      // Solo vídeos con dirección directa: recargar uno en flujo (VOE) lo rompe.
+      if (!v || v.readyState >= 3 || !/^https?:/.test(v.currentSrc)) return;
       sendLog('reintento ' + (i + 1) + ' ' + videoState(v));
       if (i) {
-        var src = v.currentSrc;
-        v.preload = 'auto';
+        // Un vídeo nuevo desde cero: si este arranca, el atascado era el elemento y no la tele.
+        var fresh = document.createElement('video');
+        fresh.preload = 'auto';
+        fresh.src = v.currentSrc;
+        v.pause();
         v.removeAttribute('src');
         v.load();
-        v.src = src;
-      }
-      v.load();
+        v.parentNode.replaceChild(fresh, v);
+        sendLog('vídeo nuevo creado');
+        v = fresh;
+      } else v.load();
       var promise = v.play();
       if (promise && promise.catch) promise.catch(function (e) { sendLog('play rechazado ' + e.name); });
     }, ms);
@@ -530,6 +540,14 @@ function startPlayer() {
   showDiagnostics();
   sendLog('minuto guardado=' + (saved || 'ninguno') + ' botonReanudar=' + !!document.querySelector('.m4v-has-resume'));
   unstick();
+  // Al salir se suelta el vídeo, por si la tele se queda con el decodificador ocupado.
+  window.addEventListener('pagehide', function () {
+    var v = mainVideo();
+    if (!v) return;
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+  });
   window.addEventListener('keydown', onPlayerKey, true);
   var attempts = 0;
   var timer = setInterval(function () {
