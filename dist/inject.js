@@ -410,10 +410,126 @@ function forgetSavedPosition() {
   } catch (e) {}
 }
 
+// Solo en la versión de pruebas: en la tele no hay consola ni deja enviar al PC, así que se
+// guarda lo que pasa y se enseña, quieto, la siguiente vez que se abre el reproductor.
+var LOG_KEY = 'tv-diag';
+var logStart = Date.now();
+var logLines = [];
+function sendLog(text) {
+  logLines.push(((Date.now() - logStart) / 1000).toFixed(1) + 's ' + text);
+  // Las primeras líneas cuentan el arranque y las últimas, el fallo.
+  if (logLines.length > 18) logLines.splice(6, 1);
+  try {
+    window.localStorage.setItem(LOG_KEY, logLines.join('\n'));
+  } catch (e) {}
+}
+
+// Devuelve true si había informe: entonces no se arranca el vídeo, para que no lo tape.
+function showLastReport() {
+  var last;
+  try {
+    last = window.localStorage.getItem(LOG_KEY);
+    window.localStorage.removeItem(LOG_KEY);
+  } catch (e) {}
+  if (!last) return false;
+  var panel = document.createElement('div');
+  panel.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;padding:3%;font:19px/1.35 monospace;color:#fff;background:#700;z-index:2147483647;white-space:pre-wrap;word-break:break-all;overflow:hidden';
+  panel.textContent = 'INFORME (haz una foto; Atrás para salir)\n' + last;
+  document.documentElement.appendChild(panel);
+  window.addEventListener('keydown', function (e) {
+    if (e.keyCode === KEY.BACK) goBack();
+  }, true);
+  return true;
+}
+
+function describe(el) {
+  return el ? el.tagName + (el.id ? '#' + el.id : '') + (typeof el.className === 'string' && el.className ? '.' + el.className.split(' ')[0] : '') : 'nada';
+}
+
+function videoState(v) {
+  if (!v) return 'sin vídeo';
+  var q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+  var r = v.getBoundingClientRect();
+  var css = window.getComputedStyle(v);
+  return 't=' + v.currentTime.toFixed(1) + (v.paused ? ' pausa' : '') + ' ' + v.videoWidth + 'x' + v.videoHeight +
+    ' estado=' + v.readyState + ' red=' + v.networkState + (v.error ? ' ERROR=' + v.error.code : '') +
+    ' fotogramas=' + (q ? q.totalVideoFrames + ' perdidos=' + q.droppedVideoFrames : v.webkitDecodedFrameCount) +
+    ' caja=' + Math.round(r.left) + ',' + Math.round(r.top) + ',' + Math.round(r.width) + 'x' + Math.round(r.height) +
+    ' css=' + css.display + '/' + css.visibility + '/' + css.opacity +
+    ' encima=' + describe(document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2)) +
+    ' cargado=' + (v.buffered.length ? v.buffered.end(v.buffered.length - 1).toFixed(0) : 'nada') +
+    ' videos=' + document.querySelectorAll('video').length;
+}
+
+function showDiagnostics() {
+  var box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:2%;top:2%;padding:8px 14px;font:22px sans-serif;color:#fff;background:#900;z-index:2147483647';
+  document.documentElement.appendChild(box);
+  sendLog('reproductor abierto ' + window.innerWidth + 'x' + window.innerHeight + ' ' + window.navigator.userAgent);
+  // Los eventos de vídeo no burbujean: se capturan en el documento.
+  ['loadstart', 'loadedmetadata', 'play', 'playing', 'pause', 'waiting', 'stalled', 'emptied', 'error', 'ended', 'resize', 'seeking', 'seeked', 'suspend', 'canplay'].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      if (e.target && e.target.tagName === 'VIDEO') sendLog('evento ' + type + ' ' + videoState(e.target));
+    }, true);
+  });
+  window.addEventListener('keydown', function (e) { sendLog('tecla ' + e.keyCode); }, true);
+  // La línea desaparecía en menos de 1 s: se quiere saber si la página se va, se oculta o la borran.
+  ['pagehide', 'beforeunload', 'hashchange'].forEach(function (type) {
+    window.addEventListener(type, function () { sendLog('la página: ' + type); }, true);
+  });
+  document.addEventListener('visibilitychange', function () { sendLog('visibilidad ' + document.visibilityState); });
+  var painted = '';
+  [100, 300, 600, 1000, 2000, 3000, 5000, 8000, 12000, 20000].forEach(function (ms) {
+    setTimeout(function () { sendLog(videoState(mainVideo())); }, ms);
+  });
+  setInterval(function () {
+    if (!box.parentNode) {
+      sendLog('han borrado la línea roja');
+      document.documentElement.appendChild(box);
+    }
+    var v = mainVideo();
+    var text = 'PRUEBA 5 · ' + (v ? 't=' + Math.floor(v.currentTime) : 'sin vídeo');
+    if (text !== painted) box.textContent = painted = text;
+  }, 500);
+}
+
+// Si a los pocos segundos no hay imagen, se prueba a cargar de nuevo y se apunta si sirve.
+function unstick() {
+  [8000, 20000].forEach(function (ms, i) {
+    setTimeout(function () {
+      var v = mainVideo();
+      if (!v || v.readyState >= 3) return;
+      sendLog('reintento ' + (i + 1) + ' ' + videoState(v));
+      if (i) {
+        var src = v.currentSrc;
+        v.preload = 'auto';
+        v.removeAttribute('src');
+        v.load();
+        v.src = src;
+      }
+      v.load();
+      var promise = v.play();
+      if (promise && promise.catch) promise.catch(function (e) { sendLog('play rechazado ' + e.name); });
+    }, ms);
+  });
+  setTimeout(function () { sendLog('final ' + videoState(mainVideo())); }, 35000);
+}
+
 function startPlayer() {
   if (skipBridgeOnBack()) return;
+  if (showLastReport()) return;
+  var saved = '';
+  try {
+    for (var k = 0; k < window.localStorage.length; k++) {
+      var key = window.localStorage.key(k);
+      if (key.indexOf('m4p:t:') === 0) saved += window.localStorage.getItem(key) + ' ';
+    }
+  } catch (e) {}
   forgetSavedPosition();
   addStyle(PLAYER_CSS);
+  showDiagnostics();
+  sendLog('minuto guardado=' + (saved || 'ninguno') + ' botonReanudar=' + !!document.querySelector('.m4v-has-resume'));
+  unstick();
   window.addEventListener('keydown', onPlayerKey, true);
   var attempts = 0;
   var timer = setInterval(function () {
