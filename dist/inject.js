@@ -325,6 +325,9 @@ function status(video) {
 }
 
 function tryPlay() {
+  // Si su reproductor ya había leído el minuto guardado, su botón "Start over" lo descarta.
+  var startOver = document.querySelector('.m4v-has-resume .m4v-over');
+  if (startOver) return startOver.click();
   var video = mainVideo();
   if (video && video.currentSrc) {
     var promise = video.play();
@@ -396,93 +399,21 @@ function skipBridgeOnBack() {
   }
 }
 
-// Solo en la versión de pruebas: en la tele no hay consola ni deja enviar al PC, así que se
-// guarda lo que pasa y se enseña, quieto, la siguiente vez que se abre el reproductor.
-var LOG_KEY = 'tv-diag';
-var logStart = Date.now();
-var logLines = [];
-function sendLog(text) {
-  logLines.push(((Date.now() - logStart) / 1000).toFixed(1) + 's ' + text);
-  // Las primeras líneas cuentan el arranque y las últimas, el fallo.
-  if (logLines.length > 18) logLines.splice(6, 1);
+// MP4Upload guarda el minuto y, al dar a play, salta allí sin haber cargado nada:
+// en la tele el vídeo se queda en negro para siempre.
+function forgetSavedPosition() {
   try {
-    window.localStorage.setItem(LOG_KEY, logLines.join('\n'));
-  } catch (e) {}
-}
-
-// Devuelve true si había informe: entonces no se arranca el vídeo, para que no lo tape.
-function showLastReport() {
-  var last;
-  try {
-    last = window.localStorage.getItem(LOG_KEY);
-    window.localStorage.removeItem(LOG_KEY);
-  } catch (e) {}
-  if (!last) return false;
-  var panel = document.createElement('div');
-  panel.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;padding:3%;font:19px/1.35 monospace;color:#fff;background:#700;z-index:2147483647;white-space:pre-wrap;word-break:break-all;overflow:hidden';
-  panel.textContent = 'INFORME (haz una foto; Atrás para salir)\n' + last;
-  document.documentElement.appendChild(panel);
-  window.addEventListener('keydown', function (e) {
-    if (e.keyCode === KEY.BACK) goBack();
-  }, true);
-  return true;
-}
-
-function describe(el) {
-  return el ? el.tagName + (el.id ? '#' + el.id : '') + (typeof el.className === 'string' && el.className ? '.' + el.className.split(' ')[0] : '') : 'nada';
-}
-
-function videoState(v) {
-  if (!v) return 'sin vídeo';
-  var q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
-  var r = v.getBoundingClientRect();
-  var css = window.getComputedStyle(v);
-  return 't=' + v.currentTime.toFixed(1) + (v.paused ? ' pausa' : '') + ' ' + v.videoWidth + 'x' + v.videoHeight +
-    ' estado=' + v.readyState + ' red=' + v.networkState + (v.error ? ' ERROR=' + v.error.code : '') +
-    ' fotogramas=' + (q ? q.totalVideoFrames + ' perdidos=' + q.droppedVideoFrames : v.webkitDecodedFrameCount) +
-    ' caja=' + Math.round(r.left) + ',' + Math.round(r.top) + ',' + Math.round(r.width) + 'x' + Math.round(r.height) +
-    ' css=' + css.display + '/' + css.visibility + '/' + css.opacity +
-    ' encima=' + describe(document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2)) +
-    ' videos=' + document.querySelectorAll('video').length;
-}
-
-function showDiagnostics() {
-  var box = document.createElement('div');
-  box.style.cssText = 'position:fixed;left:2%;top:2%;padding:8px 14px;font:22px sans-serif;color:#fff;background:#900;z-index:2147483647';
-  document.documentElement.appendChild(box);
-  sendLog('reproductor abierto ' + window.innerWidth + 'x' + window.innerHeight + ' ' + window.navigator.userAgent);
-  // Los eventos de vídeo no burbujean: se capturan en el documento.
-  ['loadstart', 'loadedmetadata', 'play', 'playing', 'pause', 'waiting', 'stalled', 'emptied', 'error', 'ended', 'resize'].forEach(function (type) {
-    document.addEventListener(type, function (e) {
-      if (e.target && e.target.tagName === 'VIDEO') sendLog('evento ' + type + ' ' + videoState(e.target));
-    }, true);
-  });
-  window.addEventListener('keydown', function (e) { sendLog('tecla ' + e.keyCode); }, true);
-  // La línea desaparecía en menos de 1 s: se quiere saber si la página se va, se oculta o la borran.
-  ['pagehide', 'beforeunload', 'hashchange'].forEach(function (type) {
-    window.addEventListener(type, function () { sendLog('la página: ' + type); }, true);
-  });
-  document.addEventListener('visibilitychange', function () { sendLog('visibilidad ' + document.visibilityState); });
-  var painted = '';
-  [100, 300, 600, 1000, 2000, 3000, 5000, 8000, 12000, 20000].forEach(function (ms) {
-    setTimeout(function () { sendLog(videoState(mainVideo())); }, ms);
-  });
-  setInterval(function () {
-    if (!box.parentNode) {
-      sendLog('han borrado la línea roja');
-      document.documentElement.appendChild(box);
+    var store = window.localStorage;
+    for (var i = store.length - 1; i >= 0; i--) {
+      if (store.key(i).indexOf('m4p:t:') === 0) store.removeItem(store.key(i));
     }
-    var v = mainVideo();
-    var text = 'PRUEBA 4 · ' + (v ? 't=' + Math.floor(v.currentTime) : 'sin vídeo');
-    if (text !== painted) box.textContent = painted = text;
-  }, 500);
+  } catch (e) {}
 }
 
 function startPlayer() {
   if (skipBridgeOnBack()) return;
-  if (showLastReport()) return;
+  forgetSavedPosition();
   addStyle(PLAYER_CSS);
-  showDiagnostics();
   window.addEventListener('keydown', onPlayerKey, true);
   var attempts = 0;
   var timer = setInterval(function () {
