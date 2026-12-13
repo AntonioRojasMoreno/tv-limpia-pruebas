@@ -162,36 +162,17 @@ function focusEl(el) {
   }
 }
 
-// Marco sobre el elemento seleccionado.
-function drawRing() {
-  var el = document.activeElement;
-  var ring = document.getElementById('tv-ring');
-  if (!el || el === document.body || el === document.documentElement) {
-    if (ring) ring.style.display = 'none';
-    return;
-  }
-  if (!ring) {
-    if (!document.body) return;
-    ring = document.createElement('div');
-    ring.id = 'tv-ring';
-    document.body.appendChild(ring);
-  }
-  var r = el.getBoundingClientRect();
-  ring.style.cssText = 'display:block;left:' + (r.left - 6) + 'px;top:' + (r.top - 6) + 'px;width:' +
-    (r.width + 12) + 'px;height:' + (r.height + 12) + 'px';
-}
-
+// Marco sobre lo seleccionado, en el propio elemento: una capa flotante dejaba el vídeo en negro en la tele.
 function followFocus() {
-  // En el turno siguiente: durante focusout todavía no hay nuevo elemento activo.
-  var later = function () { setTimeout(drawRing, 0); };
-  document.addEventListener('focusin', later, true);
-  document.addEventListener('focusout', later, true);
-  window.addEventListener('scroll', drawRing, true);
-  window.addEventListener('resize', drawRing);
-  window.addEventListener('load', later);
-  // Las imágenes que cargan y el texto que aparece mueven lo seleccionado sin avisar.
-  setInterval(drawRing, 500);
-  later();
+  var mark = function (el) {
+    var old = document.querySelector('.tv-sel');
+    if (old) old.classList.remove('tv-sel');
+    if (!el || el === document.body || !el.classList) return;
+    // En una tarjeta se marca entera y por fuera: las imágenes tapan un borde dibujado por dentro.
+    if (el.querySelector('img')) el = el.closest('article, li') || el;
+    el.classList.add('tv-sel');
+  };
+  document.addEventListener('focusin', function (e) { mark(e.target); }, true);
 }
 
 function moveFocus(dir) {
@@ -243,10 +224,8 @@ function onSiteKey(e) {
 
 // animeflv.at: limpiar, hacer legible desde el sofá y abrir el vídeo sin iframe.
 var SITE_CSS = [
-  // El contorno del navegador no se ve en las tarjetas (enlaces en línea con bloques dentro):
-  // el marco lo dibuja #tv-ring sobre lo seleccionado.
   '*:focus{outline:none !important}',
-  '#tv-ring{position:fixed;display:none;pointer-events:none;border:5px solid #ffb300;border-radius:10px;box-sizing:border-box;box-shadow:0 0 0 2px #000,0 0 18px 4px rgba(255,179,0,.7);z-index:2147483647}',
+  '.tv-sel{outline:5px solid #ffb300 !important;outline-offset:1px !important}',
   'iframe,ins,.adsbygoogle,.twtch-bx,#twitch-chat-embed,#disqus_thread,a[href*="mega.nz"],a[href*="transfer.it"],.fa-download{display:none !important}',
   '#tv-play{display:flex;flex-wrap:wrap;justify-content:center;padding:40px 10px;background:#111}',
   '#tv-play button{margin:10px;padding:22px 34px;font-size:24px;color:#fff;background:#24282d;border:0;border-radius:8px;cursor:pointer}',
@@ -417,9 +396,24 @@ function skipBridgeOnBack() {
   }
 }
 
+// Solo en la versión de pruebas: en la tele no hay consola. Cuelga de <html> porque
+// MP4Upload borra lo que se añada a <body> por encima del vídeo.
+function showDiagnostics() {
+  var box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:2%;top:2%;padding:8px 14px;font:22px sans-serif;color:#fff;background:#900;z-index:2147483647';
+  document.documentElement.appendChild(box);
+  setInterval(function () {
+    var v = mainVideo();
+    box.textContent = 'PRUEBA 2 · ' + window.location.hostname + (window === window.top ? '' : ' (iframe)') +
+      (v ? ' · t=' + Math.floor(v.currentTime) + (v.paused ? ' pausa' : '') + ' · ' + v.videoWidth + 'x' + v.videoHeight +
+        ' · estado ' + v.readyState + (v.error ? ' · ERROR ' + v.error.code : '') : ' · sin vídeo');
+  }, 500);
+}
+
 function startPlayer() {
   if (skipBridgeOnBack()) return;
   addStyle(PLAYER_CSS);
+  showDiagnostics();
   window.addEventListener('keydown', onPlayerKey, true);
   var attempts = 0;
   var timer = setInterval(function () {
