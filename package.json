@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "AnimeFLV sin anuncios y con mando para Samsung TV (TizenBrew)",
   "packageType": "mods",
-  "appName": "AnimeFLV TV PRUEBA",
+  "appName": "AnimeFLV TV PRUEBA MARCO",
   "websiteURL": "https://animeflv.at/",
   "main": "dist/inject.js",
   "keys": [
